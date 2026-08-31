@@ -11,6 +11,7 @@ const {
   toHermes3dKanbanTaskRecord,
   toHermes3dKanbanTasks,
   toKanbanPatchBody,
+  toKanbanCreateBody,
   kanbanOriginFromWsUrl,
 } = await import("../../server/hermes-agent/kanban");
 
@@ -157,6 +158,43 @@ describe("toKanbanPatchBody", () => {
     // Explicit unassignment sends the empty string the PATCH API expects.
     expect(toKanbanPatchBody({ assignedAgentId: null }).assignee).toBe("");
     expect(toKanbanPatchBody({})).toEqual({});
+  });
+});
+
+describe("toKanbanCreateBody", () => {
+  it("rejects a missing or blank title", () => {
+    expect(toKanbanCreateBody({})).toBeNull();
+    expect(toKanbanCreateBody({ title: "   " })).toBeNull();
+  });
+
+  it("defaults to triage so a freshly typed card never dispatches for real", () => {
+    expect(toKanbanCreateBody({ title: "Write the changelog" })).toEqual({
+      title: "Write the changelog",
+      triage: true,
+    });
+    for (const status of ["inbox", "needs_attention", "done"] as const) {
+      expect(toKanbanCreateBody({ title: "t", status })?.triage).toBe(true);
+    }
+  });
+
+  it("skips triage only for an explicit scheduled/working request", () => {
+    expect(toKanbanCreateBody({ title: "t", status: "scheduled" })?.triage).toBe(false);
+    expect(toKanbanCreateBody({ title: "t", status: "working" })?.triage).toBe(false);
+  });
+
+  it("maps description and assignee onto body/assignee", () => {
+    expect(
+      toKanbanCreateBody({
+        title: "  Ship it  ",
+        description: "Cut the tag.",
+        assignedAgentId: "pr-fixer",
+      }),
+    ).toEqual({
+      title: "Ship it",
+      triage: true,
+      body: "Cut the tag.",
+      assignee: "pr-fixer",
+    });
   });
 });
 

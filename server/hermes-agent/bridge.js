@@ -16,6 +16,8 @@
 
 const { EventEmitter } = require("node:events");
 const { randomUUID } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const { HermesAgentJsonRpcClient, redactUrl } = require("./jsonrpc-client");
 const { createOfficeSpeechSubscriber } = require("./office-speech");
@@ -24,6 +26,7 @@ const {
   toHermes3dKanbanTaskRecord,
   toHermes3dKanbanTasks,
   toKanbanPatchBody,
+  toKanbanCreateBody,
   kanbanRequest,
 } = require("./kanban");
 
@@ -39,6 +42,46 @@ const MAIN_SESSION_KEY = `agent:${AGENT_ID}:${MAIN_KEY}`;
 
 /** hermes-agent's `session.create` / `session.resume` can be slow on a cold profile. */
 const SESSION_RPC_TIMEOUT_MS = 60_000;
+
+/**
+ * Files `agents.files.get`/`agents.files.set` actually resolve to a real
+ * path for. `AGENT_FILE_NAMES` in Hermes3D's own client code also lists
+ * IDENTITY.md, TOOLS.md, HEARTBEAT.md, and MEMORY.md/USER.md — verified
+ * during the runtime-event investigation to be either unconfirmed
+ * conventions or, for HEARTBEAT.md specifically, a retired OpenClaw
+ * artifact Hermes is migrating away from (see AGENTS.md files shipped with
+ * each employee profile). Rather than guess at paths for those, they keep
+ * reporting `missing` — an honest "not implemented" rather than a fabricated
+ * schema. Only the two confirmed-real, confirmed-located files are backed:
+ *
+ *   SOUL.md   — native Hermes persona file, lives at the profile home root
+ *               (confirmed via `hermes profile show`).
+ *   AGENTS.md — NOT a native Hermes profile primitive. Hermes auto-injects
+ *               an AGENTS.md found in a session's working directory, same
+ *               as any project's rule file; this bridge deliberately
+ *               chooses the profile's `workspace/` subdirectory as that
+ *               location (the default CWD for that profile's sessions) so
+ *               the office's "Directives" editor has one real, documented
+ *               place to read and write.
+ */
+const AGENT_FILE_RELATIVE_PATHS = {
+  "SOUL.md": "SOUL.md",
+  "AGENTS.md": path.join("workspace", "AGENTS.md"),
+};
+
+/** Resolve `name` to an absolute path inside `agentHome`, or null if unsupported. */
+const resolveAgentFilePath = (agentHome, name) => {
+  const relative = AGENT_FILE_RELATIVE_PATHS[name];
+  if (!relative || !agentHome) return null;
+  return path.join(agentHome, relative);
+};
+
+const fsReadFile = (filePath) => fs.promises.readFile(filePath, "utf8");
+
+const fsWriteFile = async (filePath, content) => {
+  await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.promises.writeFile(filePath, content, "utf8");
+};
 
 /**
  * The slice of the `ws` WebSocket surface `gateway-proxy.js` relies on.
@@ -590,11 +633,46 @@ function createHermesAgentUpstream(options) {
           })),
         });
 
-      case "agents.files.get":
-        return resOk(id, { file: { missing: true } });
+      case "agents.files.get": {
+        const targetAgentId = asString(p.agentId, defaultAgentId);
+        const name = asString(p.name);
+        const agent = agentRoster.find((a) => a.id === targetAgentId);
+        const filePath = resolveAgentFilePath(agent?.workspace, name);
+        if (!filePath) return resOk(id, { file: { missing: true } });
+        try {
+          const content = await fsReadFile(filePath);
+          return resOk(id, {
+            workspace: agent.workspace,
+            file: { missing: false, content, path: filePath },
+          });
+        } catch (err) {
+          if (err && err.code === "ENOENT") {
+            return resOk(id, { workspace: agent.workspace, file: { missing: true, path: filePath } });
+          }
+          return resErr(id, "hermes_agent.agents_files_get_failed", errorMessage(err));
+        }
+      }
 
-      case "agents.files.set":
-        return resOk(id, {});
+      case "agents.files.set": {
+        const targetAgentId = asString(p.agentId, defaultAgentId);
+        const name = asString(p.name);
+        const content = typeof p.content === "string" ? p.content : "";
+        const agent = agentRoster.find((a) => a.id === targetAgentId);
+        const filePath = resolveAgentFilePath(agent?.workspace, name);
+        if (!filePath) {
+          return resErr(
+            id,
+            "hermes_agent.agents_files_set_unsupported",
+            `"${name}" has no confirmed native location on this backend.`,
+          );
+        }
+        try {
+          await fsWriteFile(filePath, content);
+          return resOk(id, {});
+        } catch (err) {
+          return resErr(id, "hermes_agent.agents_files_set_failed", errorMessage(err));
+        }
+      }
 
       case "config.get":
         return resOk(id, {
@@ -900,6 +978,34 @@ function createHermesAgentUpstream(options) {
         }
       }
 
+      case "tasks.create": {
+        const body = toKanbanCreateBody(p);
+        if (!body) {
+          return resErr(id, "hermes_agent.tasks_create_failed", "Task title is required.");
+        }
+        try {
+          const result = await kanbanRequest({
+            wsUrl: url,
+            token,
+            useLoopbackHost: client.usedLoopbackHost,
+            method: "POST",
+            path: "/tasks",
+            body,
+          });
+          const record = toHermes3dKanbanTaskRecord(result?.task);
+          if (!record) {
+            return resErr(
+              id,
+              "hermes_agent.tasks_create_failed",
+              "hermes-agent did not return the created task.",
+            );
+          }
+          return resOk(id, record);
+        } catch (err) {
+          return resErr(id, "hermes_agent.tasks_create_failed", errorMessage(err));
+        }
+      }
+
       case "tasks.update": {
         const rawId = asString(p.id);
         if (!rawId.startsWith(KANBAN_TASK_ID_PREFIX)) {
@@ -930,6 +1036,32 @@ function createHermesAgentUpstream(options) {
           return resOk(id, record);
         } catch (err) {
           return resErr(id, "hermes_agent.tasks_update_failed", errorMessage(err));
+        }
+      }
+
+      // Hard delete (cascades to comments/events/runs) — distinct from
+      // archiving, which is an ordinary status change via tasks.update.
+      case "tasks.delete": {
+        const rawId = asString(p.id);
+        if (!rawId.startsWith(KANBAN_TASK_ID_PREFIX)) {
+          return resErr(
+            id,
+            "hermes_agent.tasks_delete_unsupported",
+            "Only Hermes kanban tasks can be deleted on this backend.",
+          );
+        }
+        const taskId = rawId.slice(KANBAN_TASK_ID_PREFIX.length);
+        try {
+          const result = await kanbanRequest({
+            wsUrl: url,
+            token,
+            useLoopbackHost: client.usedLoopbackHost,
+            method: "DELETE",
+            path: `/tasks/${encodeURIComponent(taskId)}`,
+          });
+          return resOk(id, { ok: true, removed: Boolean(result?.deleted) });
+        } catch (err) {
+          return resErr(id, "hermes_agent.tasks_delete_failed", errorMessage(err));
         }
       }
 

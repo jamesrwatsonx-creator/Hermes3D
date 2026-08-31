@@ -6,6 +6,7 @@ const { createAccessGate } = require("./access-gate");
 const { createGatewayProxy } = require("./gateway-proxy");
 const { assertPublicHostAllowed, resolveHosts } = require("./network-policy");
 const { loadUpstreamGatewaySettings } = require("./studio-settings");
+const { startDevRouteWarmup } = require("./dev-route-warmup");
 
 const resolvePort = () => {
   const raw = process.env.PORT?.trim() || "3000";
@@ -180,6 +181,17 @@ async function main() {
   if (useHttps) {
     console.info("HTTPS mode: self-signed cert in use. You may need to accept a browser security warning once.");
     console.info(`Spotify redirect URI: ${browserUrl}/office`);
+  }
+
+  if (dev) {
+    // Absorbs Next dev's on-demand compile cost at startup instead of on
+    // whichever request happens to arrive first (see module doc).
+    startDevRouteWarmup({
+      port,
+      useHttps,
+      log: (message) => console.info(message),
+      logError: (message, err) => console.error(message, err),
+    });
   }
 }
 

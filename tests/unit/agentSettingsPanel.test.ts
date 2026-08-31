@@ -1115,7 +1115,36 @@ describe("AgentSettingsPanel", () => {
     );
 
     expect(screen.getByTestId("agent-settings-heartbeat-coming-soon")).toBeInTheDocument();
-    expect(screen.getByText("Heartbeat automation controls are coming soon.")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Not a Hermes3D-administered setting\. Use Cron above/)
+    ).toBeInTheDocument();
+  });
+
+  it("shows_heartbeat_notice_for_hermes_agent_backend", () => {
+    render(
+      createElement(AgentSettingsPanel, {
+        agent: createAgent(),
+        mode: "automations",
+        onClose: vi.fn(),
+        onDelete: vi.fn(),
+        onToolCallingToggle: vi.fn(),
+        onThinkingTracesToggle: vi.fn(),
+        cronJobs: [createCronJob("job-1")],
+        cronLoading: false,
+        cronError: null,
+        cronRunBusyJobId: null,
+        cronDeleteBusyJobId: null,
+        onRunCronJob: vi.fn(),
+        onDeleteCronJob: vi.fn(),
+        adapterType: "hermes-agent",
+      })
+    );
+
+    // hermes-agent's config.get/config.set are no-op stubs, same as the
+    // legacy raw "hermes" adapter — the agents.defaults.heartbeat editor is
+    // not wired to a real schema on either, so both get the same honest
+    // notice instead of a false "coming soon" promise.
+    expect(screen.getByTestId("agent-settings-heartbeat-coming-soon")).toBeInTheDocument();
   });
 
   it("hides_heartbeat_coming_soon_for_non_hermes_backends", () => {

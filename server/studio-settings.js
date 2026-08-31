@@ -66,6 +66,21 @@ const readHermesGatewayDefaults = (env = process.env) => {
   }
 };
 
+// Runtime overrides: HERMES3D_GATEWAY_URL/TOKEN/ADAPTER_TYPE are the documented
+// "takes effect on restart without a rebuild" escape hatch (see .env.example).
+// They only apply when no gateway token has been persisted yet — once Studio has
+// saved a real connection (e.g. via the settings UI, or the migration below), the
+// persisted file remains the single source of truth so a live session isn't
+// silently reconfigured out from under the user. This mirrors the precedence used
+// by src/lib/studio/settings-store.ts for the browser-facing settings API.
+const readEnvGatewayDefaults = (env = process.env) => {
+  const url = env.HERMES3D_GATEWAY_URL?.trim();
+  if (!url) return null;
+  const token = env.HERMES3D_GATEWAY_TOKEN?.trim() ?? "";
+  const adapterType = env.HERMES3D_GATEWAY_ADAPTER_TYPE?.trim() || "hermes";
+  return { url, token, adapterType };
+};
+
 const loadUpstreamGatewaySettings = (env = process.env) => {
   const settingsPath = resolveStudioSettingsPath(env);
   const parsed = readJsonFile(settingsPath);
@@ -76,15 +91,21 @@ const loadUpstreamGatewaySettings = (env = process.env) => {
     typeof gateway?.adapterType === "string" && gateway.adapterType.trim()
       ? gateway.adapterType.trim()
       : "hermes";
-  if (!token && adapterType === "hermes") {
-    const defaults = readHermesGatewayDefaults(env);
-    if (defaults) {
-      return {
-        url: url || defaults.url,
-        token: defaults.token,
-        adapterType,
-        settingsPath,
-      };
+  if (!token) {
+    const envDefaults = readEnvGatewayDefaults(env);
+    if (envDefaults) {
+      return { ...envDefaults, settingsPath };
+    }
+    if (adapterType === "hermes") {
+      const defaults = readHermesGatewayDefaults(env);
+      if (defaults) {
+        return {
+          url: url || defaults.url,
+          token: defaults.token,
+          adapterType,
+          settingsPath,
+        };
+      }
     }
   }
   return {

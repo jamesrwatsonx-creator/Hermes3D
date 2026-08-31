@@ -43,6 +43,7 @@ import {
 } from "@/lib/studio/settings";
 import type { StudioSettingsCoordinator } from "@/lib/studio/coordinator";
 import {
+  createGatewayTask,
   isKanbanManagedTaskId,
   isUnsupportedTaskGatewayError,
   listGatewayTasks,
@@ -1045,13 +1046,46 @@ export const useTaskBoardController = ({
     dispatch({ type: "select", cardId });
   }, []);
 
+  // Hermes native kanban is canonical for any backend that supports
+  // tasks.create — a card typed into the office must exist there too, not
+  // just in Hermes3D's local shared-task-record file. Only a backend without
+  // native kanban (or a disconnected client) falls back to the local store.
   const createManualCard = useCallback(
     async (input?: Partial<TaskBoardCard>) => {
+      const title = input?.title?.trim() || "New task";
+      const description = input?.description ?? "";
+      const requestedStatus = input?.status ?? "inbox";
+
+      if (gatewayTasksSupported === "supported" && status === "connected") {
+        try {
+          const created = await createGatewayTask(client, {
+            title,
+            description,
+            status: requestedStatus,
+            assignedAgentId: input?.assignedAgentId ?? null,
+          });
+          const nextCard = applyGatewayTaskRecord(created);
+          dispatch({ type: "select", cardId: nextCard.id });
+          return nextCard;
+        } catch (error) {
+          if (isUnsupportedTaskGatewayError(error)) {
+            setGatewayTasksSupported("unsupported");
+          } else {
+            setGatewayTasksError(
+              error instanceof Error
+                ? error.message
+                : "Failed to create task in Hermes kanban.",
+            );
+            // Fall through to the local store so the card isn't lost.
+          }
+        }
+      }
+
       const card = makeCard({
         id: `manual:${randomUUID()}`,
-        title: input?.title?.trim() || "New task",
-        description: input?.description ?? "",
-        status: input?.status ?? "inbox",
+        title,
+        description,
+        status: requestedStatus,
         source: "hermes3d_manual",
         assignedAgentId: input?.assignedAgentId ?? null,
         playbookJobId: input?.playbookJobId ?? null,
@@ -1080,7 +1114,7 @@ export const useTaskBoardController = ({
         return card;
       }
     },
-    [applySharedTaskRecord],
+    [applyGatewayTaskRecord, applySharedTaskRecord, client, gatewayTasksSupported, status],
   );
 
   // Kanban cards live on the hermes backend; writing them to the shared file
