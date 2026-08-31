@@ -132,6 +132,34 @@ const toKanbanPatchBody = (patch) => {
   return body;
 };
 
+/**
+ * An office task-create request -> the kanban `POST /tasks` body.
+ *
+ * The native endpoint only offers two initial states for a parentless task:
+ * `triage` (needs a specifier pass before work starts) or the default, which
+ * lands directly in `ready` — immediately eligible for the dispatcher to
+ * claim and run for real. A card typed into the office should never silently
+ * go live, so every request defaults to `triage` and only an explicit
+ * "scheduled"/"working" ask (the WRITE_STATUS cases that already mean "ready
+ * to dispatch") skips it. There is no native way to create a task already
+ * `blocked` or `done`, so those requests fall back to the same safe default.
+ * Returns null when there is no usable title.
+ */
+const toKanbanCreateBody = (input) => {
+  const title = asTrimmed(input?.title);
+  if (!title) return null;
+
+  const requestedStatus = asTrimmed(input?.status);
+  const startImmediately = requestedStatus === "scheduled" || requestedStatus === "working";
+
+  const body = { title, triage: !startImmediately };
+  const description = asTrimmed(input?.description);
+  if (description) body.body = description;
+  const assignee = asTrimmed(input?.assignedAgentId);
+  if (assignee) body.assignee = assignee;
+  return body;
+};
+
 /** ws(s):// gateway URL -> the http(s) origin serving the kanban plugin API. */
 const kanbanOriginFromWsUrl = (wsUrl) => {
   const parsed = new URL(String(wsUrl));
@@ -216,6 +244,7 @@ module.exports = {
   toHermes3dKanbanTaskRecord,
   toHermes3dKanbanTasks,
   toKanbanPatchBody,
+  toKanbanCreateBody,
   kanbanOriginFromWsUrl,
   kanbanRequest,
 };

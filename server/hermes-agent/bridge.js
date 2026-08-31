@@ -24,6 +24,7 @@ const {
   toHermes3dKanbanTaskRecord,
   toHermes3dKanbanTasks,
   toKanbanPatchBody,
+  toKanbanCreateBody,
   kanbanRequest,
 } = require("./kanban");
 
@@ -900,6 +901,34 @@ function createHermesAgentUpstream(options) {
         }
       }
 
+      case "tasks.create": {
+        const body = toKanbanCreateBody(p);
+        if (!body) {
+          return resErr(id, "hermes_agent.tasks_create_failed", "Task title is required.");
+        }
+        try {
+          const result = await kanbanRequest({
+            wsUrl: url,
+            token,
+            useLoopbackHost: client.usedLoopbackHost,
+            method: "POST",
+            path: "/tasks",
+            body,
+          });
+          const record = toHermes3dKanbanTaskRecord(result?.task);
+          if (!record) {
+            return resErr(
+              id,
+              "hermes_agent.tasks_create_failed",
+              "hermes-agent did not return the created task.",
+            );
+          }
+          return resOk(id, record);
+        } catch (err) {
+          return resErr(id, "hermes_agent.tasks_create_failed", errorMessage(err));
+        }
+      }
+
       case "tasks.update": {
         const rawId = asString(p.id);
         if (!rawId.startsWith(KANBAN_TASK_ID_PREFIX)) {
@@ -930,6 +959,32 @@ function createHermesAgentUpstream(options) {
           return resOk(id, record);
         } catch (err) {
           return resErr(id, "hermes_agent.tasks_update_failed", errorMessage(err));
+        }
+      }
+
+      // Hard delete (cascades to comments/events/runs) — distinct from
+      // archiving, which is an ordinary status change via tasks.update.
+      case "tasks.delete": {
+        const rawId = asString(p.id);
+        if (!rawId.startsWith(KANBAN_TASK_ID_PREFIX)) {
+          return resErr(
+            id,
+            "hermes_agent.tasks_delete_unsupported",
+            "Only Hermes kanban tasks can be deleted on this backend.",
+          );
+        }
+        const taskId = rawId.slice(KANBAN_TASK_ID_PREFIX.length);
+        try {
+          const result = await kanbanRequest({
+            wsUrl: url,
+            token,
+            useLoopbackHost: client.usedLoopbackHost,
+            method: "DELETE",
+            path: `/tasks/${encodeURIComponent(taskId)}`,
+          });
+          return resOk(id, { ok: true, removed: Boolean(result?.deleted) });
+        } catch (err) {
+          return resErr(id, "hermes_agent.tasks_delete_failed", errorMessage(err));
         }
       }
 
