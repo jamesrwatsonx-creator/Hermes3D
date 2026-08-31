@@ -2,6 +2,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
 import type { AddressInfo } from "node:net";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const { buildJsonRpcUrl, redactUrl } = await import("../../server/hermes-agent/jsonrpc-client");
 const { createHermesAgentUpstream, toHermes3dMessages } = await import(
@@ -567,5 +570,77 @@ describe("hermes-agent bridge", () => {
 
     expect(res.ok).toBe(true);
     expect(at(res, "payload.models")).not.toHaveLength(0);
+  });
+});
+
+describe("agents.files.get/set", () => {
+  // A real temp dir standing in for a profile home, exactly like `hermes
+  // profile show` reports for a live profile's `path`.
+  let profileHome: string;
+
+  afterEach(() => {
+    if (profileHome) rmSync(profileHome, { recursive: true, force: true });
+  });
+
+  const openConnectedBridge = async () => {
+    profileHome = mkdtempSync(join(tmpdir(), "hermes3d-agent-files-"));
+    writeFileSync(join(profileHome, "SOUL.md"), "You are the test employee.", "utf8");
+    const backendProfiles = [
+      { name: "default", path: profileHome, is_default: true, model: "m", description: "" },
+    ];
+    const agent = await startFakeHermesAgent({
+      "profiles.list": () => ({ profiles: backendProfiles }),
+    });
+    const bridge = await openBridge(agent.url);
+    bridge.send({ type: "req", id: "c1", method: "connect", params: {} });
+    await bridge.waitFor((f) => f.type === "res" && f.id === "c1", "hello-ok");
+    return bridge;
+  };
+
+  it("reads an existing SOUL.md from the profile's real home directory", async () => {
+    const bridge = await openConnectedBridge();
+    bridge.send({ type: "req", id: "g1", method: "agents.files.get", params: { agentId: "default", name: "SOUL.md" } });
+    const res = await bridge.waitFor((f) => f.type === "res" && f.id === "g1", "agents.files.get");
+    expect(at(res, "payload.file.missing")).toBe(false);
+    expect(at(res, "payload.file.content")).toBe("You are the test employee.");
+  });
+
+  it("reports missing (not an error) for a file that doesn't exist yet", async () => {
+    const bridge = await openConnectedBridge();
+    bridge.send({ type: "req", id: "g2", method: "agents.files.get", params: { agentId: "default", name: "AGENTS.md" } });
+    const res = await bridge.waitFor((f) => f.type === "res" && f.id === "g2", "agents.files.get missing");
+    expect(res.ok).toBe(true);
+    expect(at(res, "payload.file.missing")).toBe(true);
+  });
+
+  it("writes AGENTS.md under the profile's workspace/ subdirectory, then reads it back", async () => {
+    const bridge = await openConnectedBridge();
+    bridge.send({
+      type: "req",
+      id: "s1",
+      method: "agents.files.set",
+      params: { agentId: "default", name: "AGENTS.md", content: "# Operating instructions" },
+    });
+    await bridge.waitFor((f) => f.type === "res" && f.id === "s1", "agents.files.set");
+    expect(readFileSync(join(profileHome, "workspace", "AGENTS.md"), "utf8")).toBe(
+      "# Operating instructions"
+    );
+
+    bridge.send({ type: "req", id: "g3", method: "agents.files.get", params: { agentId: "default", name: "AGENTS.md" } });
+    const res = await bridge.waitFor((f) => f.type === "res" && f.id === "g3", "agents.files.get after set");
+    expect(at(res, "payload.file.content")).toBe("# Operating instructions");
+  });
+
+  it("does not fabricate support for an unconfirmed legacy file name", async () => {
+    const bridge = await openConnectedBridge();
+    // HEARTBEAT.md is a retired OpenClaw convention, not a confirmed native
+    // Hermes file — it must not be treated as though a schema exists for it.
+    bridge.send({ type: "req", id: "g4", method: "agents.files.get", params: { agentId: "default", name: "HEARTBEAT.md" } });
+    const getRes = await bridge.waitFor((f) => f.type === "res" && f.id === "g4", "agents.files.get unsupported");
+    expect(at(getRes, "payload.file.missing")).toBe(true);
+
+    bridge.send({ type: "req", id: "s4", method: "agents.files.set", params: { agentId: "default", name: "HEARTBEAT.md", content: "x" } });
+    const setRes = await bridge.waitFor((f) => f.type === "res" && f.id === "s4", "agents.files.set unsupported");
+    expect(setRes.ok).toBe(false);
   });
 });

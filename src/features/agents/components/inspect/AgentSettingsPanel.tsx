@@ -266,7 +266,13 @@ export const AgentSettingsPanel = ({
   onSkillApiKeyChange = () => {},
   onSaveSkillApiKey = () => {},
 }: AgentSettingsPanelProps) => {
-  const isHermesRuntime = adapterType === "hermes";
+  // Both the legacy raw-gateway "hermes" adapter and the current hermes-agent
+  // JSON-RPC bridge have no per-agent heartbeat RPC — config.get/config.set
+  // are no-op stubs on hermes-agent, so the agents.defaults.heartbeat editor
+  // (includeReasoning/ackMaxChars/activeHours) below is never wired to a real
+  // schema for either. Session heartbeat (`/heartbeat` inside a live chat)
+  // and Cron (the section above) are the two real Hermes primitives here.
+  const isHermesRuntime = adapterType === "hermes" || adapterType === "hermes-agent";
   const initialPermissionsDraft =
     permissionsDraft ?? resolvePresetDefaultsForRole(resolveExecutionRoleFromAgent(agent));
   const [permissionsBaselineValue, setPermissionsBaselineValue] =
@@ -788,7 +794,9 @@ export const AgentSettingsPanel = ({
               <section className="sidebar-section" data-testid="agent-settings-heartbeat-coming-soon">
                 <h3 className="sidebar-section-title">Heartbeats</h3>
                 <div className="mt-3 text-[11px] text-muted-foreground">
-                  Heartbeat automation controls are coming soon.
+                  Not a Hermes3D-administered setting. Use Cron above for durable, cross-process
+                  schedules. Hermes&apos;s own session heartbeat (<code>/heartbeat</code>) recurs
+                  inside one active chat session only — it is not a standing employee automation.
                 </div>
               </section>
             ) : null}
